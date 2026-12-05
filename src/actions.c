@@ -256,6 +256,11 @@ void act_kb_mask(uint8_t key, uint8_t mode)
 	}
 }
 
+void act_kb_mask_clear(void)
+{
+	g_masked_count = 0;
+}
+
 uint8_t act_kb_mask_get(uint8_t key)
 {
 	for (uint8_t i = 0; i < g_masked_count; i++) {
