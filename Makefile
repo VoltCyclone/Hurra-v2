@@ -109,6 +109,10 @@ test:
 	$(TEST_BUILD_DIR)/kb_layout_test
 	$(HOST_CC) -std=c11 -O2 -Isrc -o $(TEST_BUILD_DIR)/synth_cadence_test test/synth_cadence_test.c
 	$(TEST_BUILD_DIR)/synth_cadence_test
+	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -DHUMANIZE_HOSTTEST $(FERRUM_DEFS) \
+	   -Itest/support -Isrc -Isrc/third_party/ferrum-parser -o $(TEST_BUILD_DIR)/ferrum_test \
+	   test/ferrum_test.c src/actions.c src/humanize.c src/third_party/ferrum-parser/ferrum_parse.c -lm
+	$(TEST_BUILD_DIR)/ferrum_test
 
 # Independent reliability checks execute production parsers and mocked eDMA IO.
 .PHONY: test-reliability test-all
