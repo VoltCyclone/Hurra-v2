@@ -308,12 +308,17 @@ int main(void)
 				// only the mouse interface drives the adaptive feed rate.
 				if (ep_map[m].iface_protocol == 2)
 					humanize_record_arrival(gpt_profile_us());
-				kmbox_merge_report(ep_map[m].iface_protocol,
-					rpt_ptr, ret);
+				// false: the report is held back (Ferrum Mouse Proxy
+				// buffers it and kmbox_send_pending() emits it later).
+				if (!kmbox_merge_report(ep_map[m].iface_protocol,
+					rpt_ptr, ret))
+					continue;
 				bool sent = usb_device_send_report(
 					ep_map[m].dev_ep_num, rpt_ptr, ret);
 				if (sent) {
 					report_count++;
+					if (ep_map[m].iface_protocol == 2)
+						kmbox_mouse_sent(rpt_ptr, (uint8_t)ret);
 				} else {
 					drop_count++;
 				}

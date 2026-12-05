@@ -111,7 +111,13 @@ static uint32_t rx_loss_seen;
 static bool rx_sample_valid;
 static uint8_t rx_batch[256];
 
+#ifdef PROTOCOL_FERRUM
+// A full mouse_proxy.fetch reply (240 frames) plus an echoed modify line run
+// to ~13 KB, and replies are all-or-nothing appends.
+#define TX_RING_SIZE 16384
+#else
 #define TX_RING_SIZE 512
+#endif
 // Current 1-byte payload length bounds each TinyFrame to one <=264-byte callback.
 _Static_assert(TX_RING_SIZE > TF_SENDBUF_LEN, "TX ring must admit a complete TinyFrame callback");
 static uint8_t tx_ring[TX_RING_SIZE];
@@ -183,6 +189,8 @@ static struct {
 	bool     w_is16;
 } mouse_layout;
 static uint8_t cached_mouse_report_len; // actual report length from first real report
+static bool     kb_seen;                 // keyboard has sent a report since enumeration
+static uint16_t dev_vid, dev_pid;        // attached device's idVendor / idProduct
 
 static kb_layout_t kb_layout;
 
@@ -585,6 +593,9 @@ void kmbox_cache_endpoints(const captured_descriptors_t *desc)
 {
 	cached_mouse_ep = 0;
 	cached_kb_ep = 0;
+	kb_seen = false;
+	dev_vid = (uint16_t)(desc->device_desc[8] | (desc->device_desc[9] << 8));
+	dev_pid = (uint16_t)(desc->device_desc[10] | (desc->device_desc[11] << 8));
 	memset(&mouse_layout, 0, sizeof(mouse_layout));
 	mouse_layout.wheel_bit = 0xFFFF;
 	cached_mouse_report_len = 0;
@@ -818,13 +829,104 @@ static void kmbox_take_injection(int16_t *out_dx, int16_t *out_dy)
 	*out_dy = dy;
 }
 
+static inline int32_t clamp_field(int32_t v, int32_t max)
+{
+	return v > max ? max : v < -max ? -max : v;
+}
+
+// ── Ferrum Mouse Proxy plumbing (proto_proxy_* are constant no-ops for Hurra) ──
+__attribute__((cold, noinline))
+static void kmbox_proxy_record(const uint8_t *report, uint8_t len)
+{
+	uint8_t doff = mouse_layout.data_off;
+	uint8_t rid = doff ? report[0] : 0;
+	int32_t x = 0, y = 0, w = 0;
+	bool xy_here = rid == mouse_layout.report_id;
+	if (xy_here) {
+		x = read_report_field(report, len, mouse_layout.x_bit, mouse_layout.x_size, doff);
+		if (rid == mouse_layout.y_report_id)
+			y = read_report_field(report, len, mouse_layout.y_bit, mouse_layout.y_size, doff);
+	}
+	if (mouse_layout.wheel_bit != 0xFFFF && rid == mouse_layout.wheel_report_id)
+		w = read_report_field(report, len, mouse_layout.wheel_bit, mouse_layout.wheel_size, doff);
+	proto_proxy_record(x, y, w, xy_here ? report[doff] : 0, xy_here);
+}
+
+// Combined due slots not yet delivered (field overflow, or endpoint busy).
+static int32_t proxy_x, proxy_y, proxy_w;
+static uint8_t proxy_btn, proxy_last_btn;
+static bool    proxy_pending;
+static bool    proxy_btn_sent = true;  // proxy_btn already delivered: next take replaces it
+
+// Output side: at the mouse's own cadence, send every slot that became due,
+// combined into one report; skip a report identical to the last one sent.
+__attribute__((cold, noinline))
+static void kmbox_proxy_output(void)
+{
+	uint32_t now_us = gpt_profile_us();
+	if (!synth_due(now_us, last_synth_us, humanize_measured_interval_us())) return;
+	if (!cached_mouse_ep || !mouse_layout.valid) return;
+	int32_t x, y, w;
+	uint8_t b;
+	if (proto_proxy_take(&x, &y, &w, &b)) {
+		proxy_x += x; proxy_y += y; proxy_w += w;
+		// A button pressed in any combined slot is pressed in the report;
+		// slots combined across a refused send keep accumulating.
+		proxy_btn = proxy_btn_sent ? b : (uint8_t)(proxy_btn | b);
+		proxy_btn_sent = false;
+		proxy_pending = true;
+	}
+	if (!proxy_pending) return;
+	last_synth_us = now_us;
+
+	int32_t sx = clamp_field(proxy_x, mouse_layout.x_max);
+	int32_t sy = clamp_field(proxy_y, mouse_layout.y_max);
+	int32_t sw = 0;
+	bool wheel_same = mouse_layout.wheel_bit != 0xFFFF &&
+	                  mouse_layout.wheel_report_id == mouse_layout.report_id;
+	if (wheel_same) sw = clamp_field(proxy_w, mouse_layout.w_max);
+	else proxy_w = 0;   // wheel on another report ID: not carried by the proxy
+	if (sx == 0 && sy == 0 && sw == 0 && proxy_btn == proxy_last_btn) {
+		proxy_pending = false;           // nothing new: a real mouse sends nothing
+		proxy_btn_sent = true;
+		return;
+	}
+	uint8_t synth[16];
+	memset(synth, 0, sizeof(synth));
+	uint8_t doff = mouse_layout.data_off;
+	if (doff) synth[0] = mouse_layout.report_id;
+	synth[doff] = proxy_btn;
+	write_report_field(synth, sizeof(synth), mouse_layout.x_bit, mouse_layout.x_size, doff, sx);
+	write_report_field(synth, sizeof(synth), mouse_layout.y_bit, mouse_layout.y_size, doff, sy);
+	if (wheel_same)
+		write_report_field(synth, sizeof(synth), mouse_layout.wheel_bit, mouse_layout.wheel_size, doff, sw);
+	uint8_t rlen = cached_mouse_report_len ? cached_mouse_report_len : (uint8_t)cached_mouse_maxpkt;
+	if (rlen > sizeof(synth)) rlen = sizeof(synth);
+	if (!usb_device_send_report(cached_mouse_ep, synth, rlen))
+		return;                           // Output PC not reading: keep combining
+	kmbox_mouse_sent(synth, rlen);
+	proxy_last_btn = proxy_btn;
+	proxy_btn_sent = true;
+	proxy_x -= sx; proxy_y -= sy; proxy_w -= sw;
+	proxy_pending = proxy_x || proxy_y || proxy_w;
+}
+
+uint32_t mouse_proxy_clock_us(void) { return gpt_profile_us(); }
+
 __attribute__((section(".fastrun")))
-void kmbox_merge_report(uint8_t iface_protocol, uint8_t * restrict report, uint8_t len)
+bool kmbox_merge_report(uint8_t iface_protocol, uint8_t * restrict report, uint8_t len)
 {
 	if (iface_protocol == 2) {
 		last_merge_us = gpt_profile_us();   // a real mouse report is riding through now
 		if (__builtin_expect(cached_mouse_report_len == 0, 0))
 			cached_mouse_report_len = len;
+
+		// Ferrum Mouse Proxy: the report is binned into the slot buffer and
+		// sent one window later from kmbox_send_pending(). Hurra: constant false.
+		if (__builtin_expect(proto_proxy_active() && mouse_layout.valid, 0)) {
+			kmbox_proxy_record(report, len);
+			return false;
+		}
 
 		// Feature B/C: emit physical-only telemetry (pre-merge, pre-mask) and
 		// suppress masked physical inputs — before any injection is merged in.
@@ -932,6 +1034,7 @@ void kmbox_merge_report(uint8_t iface_protocol, uint8_t * restrict report, uint8
 		}
 		merged_this_cycle = true;
 	} else if (iface_protocol == 1) {
+		kb_seen = true;
 		// Feature B/C (keyboard): telemetry + masking run even with nothing
 		// injected (the user may be typing on a masked key). Gated so an idle
 		// keyboard with no monitoring/mask pays only this branch test.
@@ -943,6 +1046,7 @@ void kmbox_merge_report(uint8_t iface_protocol, uint8_t * restrict report, uint8
 			merged_this_cycle = true;
 		}
 	}
+	return true;
 }
 
 __attribute__((cold, noinline))
@@ -1077,6 +1181,27 @@ static void kmbox_phys_mouse(uint8_t *report, uint8_t len)
 			                       (int8_t)phys_w);
 	}
 
+	// Protocol filter (Ferrum callbacks, catch_xy history, locks, scales,
+	// forced releases). Hurra: inline no-op returning false.
+	{
+		uint8_t fb = phys_btn;
+		int32_t fx = phys_x, fy = phys_y, fw = phys_w;
+		if (proto_phys_mouse(&fb, &fx, &fy, &fw, xy_here, wheel_here)) {
+			if (xy_here) {
+				report[doff] = fb;
+				if (fx != phys_x)
+					write_report_field(report, len, mouse_layout.x_bit, mouse_layout.x_size,
+					                   doff, clamp_field(fx, mouse_layout.x_max));
+				if (fy != phys_y)
+					write_report_field(report, len, mouse_layout.y_bit, mouse_layout.y_size,
+					                   doff, clamp_field(fy, mouse_layout.y_max));
+			}
+			if (wheel_here && fw != phys_w)
+				write_report_field(report, len, mouse_layout.wheel_bit, mouse_layout.wheel_size,
+				                   doff, clamp_field(fw, mouse_layout.w_max));
+		}
+	}
+
 	// Masking: zero the masked physical contributions in the outgoing report.
 	if (g_phys_mask) {
 		if (xy_here) {
@@ -1113,6 +1238,7 @@ static void kmbox_phys_keyboard(uint8_t *report, uint8_t len)
 
 	if (proto_phys_enabled())
 		proto_notify_phys_keys(report[mod_off], &report[keys_off]);
+	proto_phys_keyboard(&report[mod_off], &report[keys_off]);
 
 	if (act_phys_kb_mask_active()) {
 		for (int j = keys_off; j < keys_end; j++) {
@@ -1130,6 +1256,10 @@ static void kmbox_send_keyboard_report(void);
 __attribute__((section(".fastrun")))
 void kmbox_send_pending(void)
 {
+	if (__builtin_expect(proto_proxy_active(), 0)) {
+		kmbox_proxy_output();
+		return;
+	}
 	// Flush unconsumed wheel on a separate report ID even when merged
 	if (__builtin_expect(merged_this_cycle && inject.mouse_wheel != 0 &&
 	    cached_mouse_ep && mouse_layout.valid &&
@@ -1157,7 +1287,7 @@ void kmbox_send_pending(void)
 		memset(synth, 0, sizeof(synth));
 		uint8_t doff = mouse_layout.data_off;
 		if (doff) synth[0] = mouse_layout.report_id;
-		synth[doff] = inject.mouse_buttons;
+		synth[doff] = proto_synth_buttons(inject.mouse_buttons);
 		int16_t inj_dx, inj_dy;
 		kmbox_take_injection(&inj_dx, &inj_dy);
 		int32_t dx = inj_dx;
@@ -1185,7 +1315,9 @@ void kmbox_send_pending(void)
 		uint8_t rlen = cached_mouse_report_len;
 		if (rlen == 0) rlen = (cached_mouse_maxpkt < sizeof(synth)) ? (uint8_t)cached_mouse_maxpkt : sizeof(synth);
 		if (rlen > sizeof(synth)) rlen = sizeof(synth);
-		usb_device_send_report(cached_mouse_ep, synth, rlen);
+		if (usb_device_send_report(cached_mouse_ep, synth, rlen))
+			kmbox_mouse_sent(synth, rlen);
+		proto_notify_sw_motion((int16_t)dx, (int16_t)dy);
 		// Return any injected motion the report field could not carry so the
 		// humanizer redelivers it when headroom opens.
 		humanize_return((int16_t)(inj_dx - dx), (int16_t)(inj_dy - dy));
@@ -1214,7 +1346,8 @@ static void kmbox_send_wheel_report(void)
 	uint8_t rlen = cached_mouse_report_len;
 	if (rlen == 0) rlen = (cached_mouse_maxpkt < sizeof(synth)) ? (uint8_t)cached_mouse_maxpkt : sizeof(synth);
 	if (rlen > sizeof(synth)) rlen = sizeof(synth);
-	usb_device_send_report(cached_mouse_ep, synth, rlen);
+	if (usb_device_send_report(cached_mouse_ep, synth, rlen))
+		kmbox_mouse_sent(synth, rlen);
 	inject.mouse_wheel = (int8_t)(want - w);
 	inject.mouse_dirty = (inject.mouse_buttons != 0 ||
 	                      inject.mouse_wheel != 0 ||
@@ -1238,6 +1371,7 @@ static void kmbox_send_keyboard_report(void)
 
 	synth[mod_off] = inject.kb_modifier;
 	memcpy(&synth[keys_off], inject.kb_keys, 6);
+	proto_synth_keyboard(&synth[mod_off], &synth[keys_off]);
 	usb_device_send_report(cached_kb_ep, synth, len);
 
 	static const uint8_t zeros[6] = {0};
@@ -1283,6 +1417,39 @@ uint32_t kmbox_tx_overflow(void) { return tx_overflow_count; }
 uint32_t kmbox_rx_drv_overrun(void) { return rx_drv_overrun_count; }
 uint32_t kmbox_rx_discarded(void) { return rx_tracker.discarded; }
 uint32_t kmbox_rx_ambiguous(void) { return rx_tracker.ambiguous; }
+
+bool kmbox_mouse_attached(void)    { return cached_mouse_ep != 0; }
+bool kmbox_keyboard_attached(void) { return cached_kb_ep != 0; }
+bool kmbox_mouse_seen(void)        { return cached_mouse_report_len != 0; }
+bool kmbox_keyboard_seen(void)     { return kb_seen; }
+
+bool kmbox_device_ids(uint16_t *vid, uint16_t *pid)
+{
+	if (!cached_mouse_ep && !cached_kb_ep) return false;
+	*vid = dev_vid;
+	*pid = dev_pid;
+	return true;
+}
+
+// A mouse report was queued to the Output PC: report it to the protocol's
+// output monitor (Ferrum ferrum.output). One branch when that is off.
+void kmbox_mouse_sent(const uint8_t *report, uint8_t len)
+{
+	if (__builtin_expect(!proto_output_enabled() || !mouse_layout.valid, 1)) return;
+	uint8_t doff = mouse_layout.data_off;
+	uint8_t rid = doff ? report[0] : 0;
+	int32_t x = 0, y = 0, w = 0;
+	uint8_t b = 0;
+	if (rid == mouse_layout.report_id) {
+		b = report[doff];
+		x = read_report_field(report, len, mouse_layout.x_bit, mouse_layout.x_size, doff);
+		if (rid == mouse_layout.y_report_id)
+			y = read_report_field(report, len, mouse_layout.y_bit, mouse_layout.y_size, doff);
+	}
+	if (mouse_layout.wheel_bit != 0xFFFF && rid == mouse_layout.wheel_report_id)
+		w = read_report_field(report, len, mouse_layout.wheel_bit, mouse_layout.wheel_size, doff);
+	proto_notify_output(usb_device_frame_number(), x, y, w, b);
+}
 
 uint16_t kmbox_tx_room(void)
 {

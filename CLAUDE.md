@@ -15,8 +15,9 @@ Bare-metal USB proxy firmware for NXP i.MX RT1062. Man-in-the-middle USB HID dev
 - **Opt-in: Ferrum ASCII text protocol** (`make PROTOCOL=ferrum`) — https://ferrumllc.github.io/print.html
   - Wire: `km.<name>(<args>)\r\n` (also accepts `\n` only). Alias `m(x,y)` for move.
   - Default baud 115200, resets to 115200 every power cycle. `km.baud(N)` to bump.
-  - No command echo, no `>>>` prompt. `km.version()` -> `kmbox: Ferrum\r\n`.
-  - Parser: line framing, syntax and argument validation come from the shared `ferrum-parser` library (git submodule at `src/third_party/ferrum-parser`); `src/ferrum.c` maps parsed commands onto `act_*` and owns callback / catch_xy state.
+  - Echo (`km.echo`) off by default; when on, each line is echoed and followed by the `>>> ` prompt. Callbacks always end in `\r\n>>> `. `;` joins commands; only the last result is sent. `km.version()` -> `kmbox: Ferrum\r\n`.
+  - Parser: line framing, syntax and argument validation come from the shared `ferrum-parser` library (git submodule at `src/third_party/ferrum-parser`, v0.3.0); `src/ferrum.c` maps parsed commands onto `act_*` and owns the spec's device state (callbacks, locks, scales, catch_xy history, button/key release timing, tweaks, ferrum.output). `src/mouse_proxy.c` is the Mouse Proxy slot buffer. The build passes `-DFERRUM_LINE_MAX=8192` to the parser and firmware alike (`FERRUM_DEFS` in the Makefile) so 240-frame `mouse_proxy.modify` lines fit.
+  - Physical input reaches `ferrum.c` through `proto_phys_mouse` / `proto_phys_keyboard` in kmbox.c's merge path (before injection is merged); Hurra maps those hooks to inline no-ops.
 - Protocol abstraction: `src/proto.h` aliases `proto_*` to the selected parser; `kmbox.c` calls `proto_*` with no `#ifdef`s at call sites.
 - Actions: transport-agnostic `act_*` functions in `src/actions.c` (drive `kmbox_inject_*`).
 
@@ -26,6 +27,8 @@ Bare-metal USB proxy firmware for NXP i.MX RT1062. Man-in-the-middle USB HID dev
 - `src/hurra.c` / `src/hurra.h` — Hurra binary protocol parser (TinyFrame), default
 - `src/proto.h` — compile-time protocol selector (`proto_*` -> Hurra or Ferrum)
 - `src/ferrum.c` / `src/ferrum.h` — Ferrum ASCII front end (opt-in via `PROTOCOL=ferrum`); parsing lives in the `src/third_party/ferrum-parser` submodule
+- `src/mouse_proxy.c` / `.h` — Ferrum Mouse Proxy slot buffer (Ferrum build only)
+- `src/usb_serial.h` — spoofed serial number API (implemented in `usb_device.c`)
 - `src/humanize.c` — Always-on humanization filter applied to every injected delta (jitter, micro-correction, sub-pixel carry); the standalone smooth/easing trajectory generator (smooth.c) was retired — humanize.c is now the single humanization path
 - `src/usb_host.c` / `src/usb_device.c` — EHCI host + device controllers
 - `src/main.c` — Main loop: poll → merge → send

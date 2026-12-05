@@ -23,6 +23,17 @@ void kmbox_schedule_kb_release(uint8_t k, uint32_t d) { (void)k; (void)d; releas
 void kmbox_set_baud(uint32_t baud) { baud_applied = baud; }
 uint32_t kmbox_current_baud(void) { return 4000000; }
 uint16_t kmbox_tx_room(void) { return 511; }
+#if TEST_FERRUM
+bool kmbox_mouse_attached(void) { return true; }
+bool kmbox_keyboard_attached(void) { return true; }
+bool kmbox_mouse_seen(void) { return true; }
+bool kmbox_keyboard_seen(void) { return true; }
+bool kmbox_device_ids(uint16_t *v, uint16_t *p) { *v = 1; *p = 2; return true; }
+size_t usb_serial_get(char *o, size_t m) { (void)o; (void)m; return 0; }
+void usb_serial_set(const char *s, uint8_t n) { (void)s; (void)n; }
+void usb_serial_reset(void) {}
+uint32_t mouse_proxy_clock_us(void) { return now_ms * 1000u; }
+#endif
 uint32_t kmbox_frame_count(void) { return 0; }
 uint32_t kmbox_error_count(void) { return 0; }
 uint32_t kmbox_rx_byte_count(void) { return 0; }
@@ -69,15 +80,19 @@ int main(void) {
     int32_t value;
     assert(ferrum_parse_int("-2147483648", 11, &value) && value == INT32_MIN);
     assert(!ferrum_parse_int("-2147483649", 11, &value));
+    // catch_xy history buckets keep working across the millis() wrap.
     now_ms = UINT32_MAX - 4;
+    ferrum_init(); ferrum_set_tx(capture);
+    uint8_t b = 0; int32_t x = 2, y = -3, w = 0;
+    ferrum_phys_mouse(&b, &x, &y, &w, true, false);
+    now_ms = 4;
+    output_len = 0;
     const char *command = "km.catch_xy(10)\n";
     while (*command) ferrum_feed_byte((uint8_t)*command++);
-    ferrum_notify_axes(2, -3, 0);
-    output_len = 0; ferrum_tick(); assert(output_len == 0);
-    now_ms = 4; ferrum_tick(); assert(output_len == 0);
-    now_ms = 5; ferrum_tick(); assert(output_len != 0 && !s_catch.active);
-    now_ms = UINT32_MAX - 4; s_catch.active = true; s_catch.deadline = 5;
-    output_len = 0; ferrum_feed_byte('x'); assert(s_catch.active && output_len == 0);
+    assert(output_len == 9 && memcmp(output, "(2, -3)\r\n", 9) == 0);
+    command = "km.catch_xy(9)\n"; output_len = 0;
+    while (*command) ferrum_feed_byte((uint8_t)*command++);
+    assert(output_len == 8 && memcmp(output, "(0, 0)\r\n", 8) == 0);
 #else
     hurra_init(); hurra_set_tx(capture);
     s_tf.parser_timeout_ticks = 0;

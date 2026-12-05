@@ -11,6 +11,13 @@ MCU_FLAGS = -mcpu=cortex-m7 -mfpu=fpv5-d16 -mfloat-abi=hard -mthumb
 # Protocol selector: 'hurra' (binary, TinyFrame, default) or 'ferrum' (ASCII).
 PROTOCOL ?= hurra
 
+# mouse_proxy.modify carries up to 240 frames on one line (~6 KB), so the
+# Ferrum build raises the parser's line limit from its 256-byte default. The
+# value must be identical for ferrum_parse.c and every firmware source that
+# embeds ferrum_line_t / ferrum_parser_t, so it is passed as a global define
+# (and to the host tests).
+FERRUM_DEFS = -DFERRUM_LINE_MAX=8192
+
 # UART baud for kmbox <-> host link (LPUART3, Teensy pins 16/17, no flow control).
 # Hurra defaults to 4 Mbps (its design target, matching the hurra-app/hurra-bridge
 # default); Ferrum keeps 115200, the power-on default the Ferrum spec mandates.
@@ -22,7 +29,8 @@ ifeq ($(PROTOCOL),hurra)
 else ifeq ($(PROTOCOL),ferrum)
   CMD_BAUD ?= 115200
   PROTO_DEF = -DPROTOCOL_FERRUM
-  PROTO_SRC = src/ferrum.c src/third_party/ferrum-parser/ferrum_parse.c
+  PROTO_SRC = src/ferrum.c src/mouse_proxy.c src/third_party/ferrum-parser/ferrum_parse.c
+  PROTO_DEF += $(FERRUM_DEFS)
 else
   $(error PROTOCOL must be 'hurra' or 'ferrum')
 endif
@@ -77,7 +85,7 @@ HOT_SRC = src/main.o src/usb_host.o src/usb_device.o src/kmbox.o \
 ifeq ($(PROTOCOL),hurra)
   HOT_SRC += src/hurra.o src/third_party/TinyFrame/TinyFrame.o
 else
-  HOT_SRC += src/ferrum.o src/third_party/ferrum-parser/ferrum_parse.o
+  HOT_SRC += src/ferrum.o src/mouse_proxy.o src/third_party/ferrum-parser/ferrum_parse.o
 endif
 $(HOT_SRC): CFLAGS := $(patsubst -O%,,$(CFLAGS)) -O2 -ffast-math
 
@@ -111,7 +119,8 @@ test:
 	$(TEST_BUILD_DIR)/synth_cadence_test
 	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -DHUMANIZE_HOSTTEST $(FERRUM_DEFS) \
 	   -Itest/support -Isrc -Isrc/third_party/ferrum-parser -o $(TEST_BUILD_DIR)/ferrum_test \
-	   test/ferrum_test.c src/actions.c src/humanize.c src/third_party/ferrum-parser/ferrum_parse.c -lm
+	   test/ferrum_test.c src/actions.c src/humanize.c src/mouse_proxy.c \
+	   src/third_party/ferrum-parser/ferrum_parse.c -lm
 	$(TEST_BUILD_DIR)/ferrum_test
 
 # Independent reliability checks execute production parsers and mocked eDMA IO.
@@ -120,7 +129,7 @@ test-reliability:
 	@mkdir -p $(TEST_BUILD_DIR)
 	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -Isrc test/uart_buffers_test.c -o $(TEST_BUILD_DIR)/uart_buffers_test
 	$(TEST_BUILD_DIR)/uart_buffers_test
-	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -DHUMANIZE_HOSTTEST -DTEST_FERRUM=1 -Itest/support -Isrc -Isrc/third_party/TinyFrame -Isrc/third_party/ferrum-parser test/protocol_reliability_test.c src/actions.c src/humanize.c src/third_party/ferrum-parser/ferrum_parse.c -lm -o $(TEST_BUILD_DIR)/ferrum_reliability_test
+	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -DHUMANIZE_HOSTTEST -DTEST_FERRUM=1 $(FERRUM_DEFS) -Itest/support -Isrc -Isrc/third_party/TinyFrame -Isrc/third_party/ferrum-parser test/protocol_reliability_test.c src/actions.c src/humanize.c src/mouse_proxy.c src/third_party/ferrum-parser/ferrum_parse.c -lm -o $(TEST_BUILD_DIR)/ferrum_reliability_test
 	$(TEST_BUILD_DIR)/ferrum_reliability_test
 	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -DHUMANIZE_HOSTTEST -DTEST_FERRUM=0 -Itest/support -Isrc -Isrc/third_party/TinyFrame test/protocol_reliability_test.c src/actions.c src/humanize.c src/third_party/TinyFrame/TinyFrame.c -lm -o $(TEST_BUILD_DIR)/hurra_reliability_test
 	$(TEST_BUILD_DIR)/hurra_reliability_test

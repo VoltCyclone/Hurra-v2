@@ -161,7 +161,7 @@ tools/humanization_analyze.py trace.txt --baseline human.txt
 
 ### Protocols (`src/proto.h`)
 
-`proto.h` aliases a common `proto_*` API to either `hurra_*` or `ferrum_*` implementations, so `kmbox.c` has no `#ifdef` at call sites. Both protocols must define the same notification symbols; for Ferrum, physical-only telemetry hooks are no-op stubs.
+`proto.h` aliases a common `proto_*` API to either `hurra_*` or `ferrum_*` implementations, so `kmbox.c` has no `#ifdef` at call sites. Both protocols must define the same notification symbols. Ferrum's callbacks, locks, scales and catch_xy history run on physical input through `proto_phys_mouse` / `proto_phys_keyboard` (inline no-ops for Hurra), and its Hurra-style physical telemetry hooks are no-op stubs.
 
 ### Injection and actions (`src/actions.c`)
 

@@ -12,17 +12,17 @@ Phases (run in this order; each is opt-in except throughput):
     throughput (default)   blast km.move as fast as the link allows; report
                            commands/s, bytes/s, and drops (writes that timed out
                            under backpressure)
-    integrity  (--verify)  open a km.catch_xy window, send a known (+1,+1)
-                           pattern at a SUSTAINABLE rate (--verify-rate), then
-                           read back the firmware's accumulated injected motion
-                           and compare — catches commands silently lost or
-                           mangled between here and the firmware
+    integrity  (--verify)  send a known (+1,+1) pattern at a SUSTAINABLE rate
+                           (--verify-rate), then read back the last second of
+                           motion with km.catch_xy(1000, true) (physical +
+                           software) and compare — catches commands silently
+                           lost or mangled between here and the firmware
 
 The throughput phase alternates +1/-1 moves so the cursor stays put; the
 integrity phase uses small fixed (+1,+1) moves that never saturate the HID
-delta field, so a clean run should report ~100% delivered. catch_xy is
-time-windowed, so the integrity phase must NOT run flat out — saturating the
-buffer makes commands arrive after the window closes and reads as false loss.
+delta field, so a clean run should report ~100% delivered. catch_xy sums the
+last 1000 ms, so the integrity phase must NOT run flat out — saturating the
+buffer makes commands land outside that second and reads as false loss.
 Overload behaviour is measured by the throughput phase's drop counter instead.
 
 Usage:
@@ -166,14 +166,15 @@ def phase_throughput(ser, duration, rate):
 # ----- integrity -----
 
 def phase_integrity(ser, rate):
-    # catch_xy is a TIME-windowed measurement (firmware-side, clamped to 1000 ms).
-    # It only correlates if commands flow through in real time within the window,
-    # so we send at a sustainable rate — NOT flat out. Blasting into a full buffer
-    # makes commands arrive after the deadline and reads as 100% loss even when
-    # nothing was dropped. Send-side overload is what the throughput phase's drop
-    # counter is for; this phase checks correctness at a rate the link can carry.
+    # km.catch_xy(dur, true) replies at once with the motion of the LAST dur ms
+    # (max 1000), physical plus software. It only correlates if commands flow
+    # through in real time, so we send at a sustainable rate — NOT flat out —
+    # and read back while the whole burst is still inside that second.
+    # Send-side overload is what the throughput phase's drop counter is for;
+    # this phase checks correctness at a rate the link can carry. Keep the
+    # mouse still: physical motion is counted too.
     window_ms = 1000
-    blast_ms  = 600              # well inside the window, leaves arrival margin
+    blast_ms  = 600              # burst + drain stays inside the 1000 ms history
 
     # Settle: drain whatever a preceding saturation phase left in flight so the
     # window lines up with our sends.
@@ -184,11 +185,8 @@ def phase_integrity(ser, rate):
         except Exception:
             pass
 
-    print(f"\n[integrity]  catch_xy({window_ms}ms), "
+    print(f"\n[integrity]  catch_xy({window_ms}ms, true), "
           f"{blast_ms}ms of km.move(1, 1) at {rate}/s")
-
-    ser.write(f"km.catch_xy({window_ms})\r\n".encode("ascii"))
-    time.sleep(0.03)  # let the window go active before we start blasting
 
     cmd = b"km.move(1, 1)\r\n"
     period = 1.0 / rate
@@ -216,7 +214,13 @@ def phase_integrity(ser, rate):
         except serial.SerialException:
             break
 
-    # The result line is emitted when the firmware window deadline expires.
+    # Let the humanizer drain the injected motion, then read the history back.
+    time.sleep(0.2)
+    try:
+        ser.reset_input_buffer()
+    except Exception:
+        pass
+    ser.write(f"km.catch_xy({window_ms}, true)\r\n".encode("ascii"))
     line = read_line(ser, 1.0)
     m = PAIR_RE.search(line)
     if not m:
