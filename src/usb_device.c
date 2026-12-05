@@ -2,6 +2,7 @@
 #include "imxrt.h"
 #include "usb_device.h"
 #include "usb_host.h"
+#include "usb_serial.h"
 
 extern uint32_t millis(void);
 extern void delay(uint32_t msec);
@@ -159,6 +160,98 @@ static void ep0_tx_data(const uint8_t *data, uint16_t len)
 
 static void handle_passthrough(const usb_setup_t *setup);
 
+// ── Spoofed serial (usb_serial.h) ────────────────────────────────────────────
+static uint8_t  serial_spoof[2 + 2 * 126];   // USB string descriptor, 0 = none
+static uint8_t  serial_spoof_len;
+static bool     reattach_pending;
+static uint32_t reattach_at;
+
+static uint8_t serial_index(void)
+{
+	return cap_desc ? cap_desc->device_desc[16] : 0;   // iSerialNumber
+}
+
+// The string descriptor currently presented for iSerialNumber.
+static const uint8_t *serial_desc(uint8_t *len)
+{
+	if (serial_spoof_len) { *len = serial_spoof_len; return serial_spoof; }
+	uint8_t idx = serial_index();
+	for (uint8_t i = 0; idx && i < cap_desc->num_strings; i++) {
+		if (cap_desc->string_index[i] == idx) {
+			*len = cap_desc->string_desc_len[i];
+			return cap_desc->string_desc[i];
+		}
+	}
+	*len = 0;
+	return NULL;
+}
+
+size_t usb_serial_get(char *out, size_t max)
+{
+	uint8_t len;
+	const uint8_t *d = serial_desc(&len);
+	size_t n = 0;
+	for (uint8_t i = 2; d && i + 1 < len && n < max; i += 2) {
+		uint16_t ch = (uint16_t)(d[i] | (d[i + 1] << 8));
+		out[n++] = ch < 0x80 ? (char)ch : '?';
+	}
+	return n;
+}
+
+// Drop off the bus (pull-up off) so the Output PC sees a disconnect, then
+// re-attach from usb_device_poll() once the host has noticed.
+static void reattach(void)
+{
+	USB1_USBCMD &= ~USB_USBCMD_RS;
+	dev_state = USB_DEV_STATE_DEFAULT;
+	reattach_pending = true;
+	reattach_at = millis() + 100;
+}
+
+void usb_serial_set(const char *s, uint8_t len)
+{
+	if (!serial_index() || len == 0 || len > 126) return;   // device has no serial
+	uint8_t cur_len;
+	const uint8_t *cur = serial_desc(&cur_len);
+	uint8_t want_len = (uint8_t)(2 + 2 * len);
+	if (cur && cur_len == want_len) {
+		bool same = true;
+		for (uint8_t i = 0; i < len && same; i++)
+			same = cur[2 + 2 * i] == (uint8_t)s[i] && cur[3 + 2 * i] == 0;
+		if (same) return;                                    // already that serial
+	}
+	serial_spoof[0] = want_len;
+	serial_spoof[1] = USB_DESC_STRING;
+	for (uint8_t i = 0; i < len; i++) {
+		serial_spoof[2 + 2 * i] = (uint8_t)s[i];
+		serial_spoof[3 + 2 * i] = 0;
+	}
+	serial_spoof_len = want_len;
+	reattach();
+}
+
+void usb_serial_reset(void)
+{
+	if (!serial_spoof_len) return;
+	serial_spoof_len = 0;
+	reattach();
+}
+
+uint32_t usb_device_frame_number(void)
+{
+	// FRINDEX counts 125 µs microframes in bits 13:0 on a high-speed link;
+	// at full speed bits 13:3 hold the 1 ms frame number.
+	// Extended to 32 bits here so it keeps counting upward across wraps
+	// (exact as long as it is read at least once per wrap, ~2 s).
+	static uint32_t ext;
+	static uint16_t last;
+	bool hs = (USB1_PORTSC1 & USB_PORTSC1_HSP) != 0;
+	uint16_t raw = (uint16_t)(hs ? (USB1_FRINDEX & 0x3FFF) : ((USB1_FRINDEX & 0x3FFF) >> 3));
+	ext += (uint16_t)(raw - last) & (hs ? 0x3FFFu : 0x7FFu);
+	last = raw;
+	return ext;
+}
+
 static void ep0_stall(void)
 {
 	USB1_ENDPTCTRL0 |= USB_ENDPTCTRL_TXS | USB_ENDPTCTRL_RXS;
@@ -196,6 +289,9 @@ static void handle_get_descriptor(const usb_setup_t *setup)
 		} else if (desc_index == 0xEE && cap_desc->ms_os_desc_len > 0) {
 			data = cap_desc->ms_os_desc;
 			len  = cap_desc->ms_os_desc_len;
+		} else if (desc_index == serial_index() && serial_spoof_len) {
+			data = serial_spoof;
+			len  = serial_spoof_len;
 		} else {
 			for (uint8_t i = 0; i < cap_desc->num_strings; i++) {
 				if (cap_desc->string_index[i] == desc_index) {
@@ -656,6 +752,12 @@ bool usb_device_init(const captured_descriptors_t *desc)
 __attribute__((section(".fastrun")))
 void usb_device_poll(void)
 {
+	if (__builtin_expect(reattach_pending, 0) &&
+	    (int32_t)(millis() - reattach_at) >= 0) {
+		reattach_pending = false;
+		handle_bus_reset();
+		USB1_USBCMD |= USB_USBCMD_RS;
+	}
 	uint32_t status = USB1_USBSTS;
 	USB1_USBSTS = status;
 	if (__builtin_expect(status & USB_USBSTS_URI, 0)) {

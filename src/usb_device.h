@@ -62,6 +62,9 @@ bool usb_device_init(const captured_descriptors_t *desc);
 void usb_device_poll(void);
 bool usb_device_send_report(uint8_t ep_num, const uint8_t *data, uint16_t len);
 bool usb_device_is_configured(void);
+// Current USB frame number seen on the device port: microframes on a
+// high-speed link, 1 ms frames at full speed; extended to 32 bits.
+uint32_t usb_device_frame_number(void);
 
 // Drain a completed RX from the given device OUT EP. Returns:
 //   > 0  : bytes received, *data points into DMA buffer (valid until next call)
