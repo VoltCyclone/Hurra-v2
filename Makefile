@@ -22,7 +22,7 @@ ifeq ($(PROTOCOL),hurra)
 else ifeq ($(PROTOCOL),ferrum)
   CMD_BAUD ?= 115200
   PROTO_DEF = -DPROTOCOL_FERRUM
-  PROTO_SRC = src/ferrum.c
+  PROTO_SRC = src/ferrum.c src/third_party/ferrum-parser/ferrum_parse.c
 else
   $(error PROTOCOL must be 'hurra' or 'ferrum')
 endif
@@ -43,7 +43,7 @@ CFLAGS = $(MCU_FLAGS) $(DEFINES) \
          -Os -Wall \
          -ffunction-sections -fdata-sections \
          -flto -fsingle-precision-constant \
-         -Iinclude -Isrc -Isrc/third_party/TinyFrame \
+         -Iinclude -Isrc -Isrc/third_party/TinyFrame -Isrc/third_party/ferrum-parser \
          -MD -MP
 
 LDFLAGS = $(MCU_FLAGS) \
@@ -77,7 +77,7 @@ HOT_SRC = src/main.o src/usb_host.o src/usb_device.o src/kmbox.o \
 ifeq ($(PROTOCOL),hurra)
   HOT_SRC += src/hurra.o src/third_party/TinyFrame/TinyFrame.o
 else
-  HOT_SRC += src/ferrum.o
+  HOT_SRC += src/ferrum.o src/third_party/ferrum-parser/ferrum_parse.o
 endif
 $(HOT_SRC): CFLAGS := $(patsubst -O%,,$(CFLAGS)) -O2 -ffast-math
 
@@ -116,7 +116,7 @@ test-reliability:
 	@mkdir -p $(TEST_BUILD_DIR)
 	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -Isrc test/uart_buffers_test.c -o $(TEST_BUILD_DIR)/uart_buffers_test
 	$(TEST_BUILD_DIR)/uart_buffers_test
-	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -DHUMANIZE_HOSTTEST -DTEST_FERRUM=1 -Itest/support -Isrc -Isrc/third_party/TinyFrame test/protocol_reliability_test.c src/actions.c src/humanize.c -lm -o $(TEST_BUILD_DIR)/ferrum_reliability_test
+	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -DHUMANIZE_HOSTTEST -DTEST_FERRUM=1 -Itest/support -Isrc -Isrc/third_party/TinyFrame -Isrc/third_party/ferrum-parser test/protocol_reliability_test.c src/actions.c src/humanize.c src/third_party/ferrum-parser/ferrum_parse.c -lm -o $(TEST_BUILD_DIR)/ferrum_reliability_test
 	$(TEST_BUILD_DIR)/ferrum_reliability_test
 	$(HOST_CC) -std=c11 -O1 -g -fsanitize=address,undefined -DHUMANIZE_HOSTTEST -DTEST_FERRUM=0 -Itest/support -Isrc -Isrc/third_party/TinyFrame test/protocol_reliability_test.c src/actions.c src/humanize.c src/third_party/TinyFrame/TinyFrame.c -lm -o $(TEST_BUILD_DIR)/hurra_reliability_test
 	$(TEST_BUILD_DIR)/hurra_reliability_test

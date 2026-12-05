@@ -67,8 +67,8 @@ int main(void) {
 #if TEST_FERRUM
     ferrum_init(); ferrum_set_tx(capture);
     int32_t value;
-    assert(parse_int("-2147483648", 11, &value) && value == INT32_MIN);
-    assert(!parse_int("-2147483649", 11, &value));
+    assert(ferrum_parse_int("-2147483648", 11, &value) && value == INT32_MIN);
+    assert(!ferrum_parse_int("-2147483649", 11, &value));
     now_ms = UINT32_MAX - 4;
     const char *command = "km.catch_xy(10)\n";
     while (*command) ferrum_feed_byte((uint8_t)*command++);
