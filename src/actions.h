@@ -24,6 +24,7 @@ uint8_t act_kb_isdown(uint8_t key);
 void    act_kb_init(void);
 void    act_kb_mask(uint8_t key, uint8_t mode);
 uint8_t act_kb_mask_get(uint8_t key);                 // 0 = unmasked, else stored mode
+void    act_kb_mask_clear(void);                      // remove every key mask
 
 void act_wheel(int8_t ticks);
 

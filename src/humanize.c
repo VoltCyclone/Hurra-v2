@@ -96,6 +96,10 @@ static uint32_t hw_entropy(void) {
 }
 #endif
 
+uint8_t humanize_get_level(void) { return S.level; }
+
+uint32_t humanize_random(void) { return sfc32(); }
+
 void humanize_set_level(uint8_t level) {
     if (level > 3) level = 3;
     S.level     = level;

@@ -53,7 +53,7 @@ src/                          Firmware source
   actions.c/.h                Transport-agnostic injection helpers (act_*)
   humanize.c/.h               Always-on humanization filter
   hurra.c/.h                  Hurra binary parser (TinyFrame) — default protocol
-  ferrum.c/.h                 Ferrum ASCII parser (opt-in via PROTOCOL=ferrum)
+  ferrum.c/.h                 Ferrum ASCII front end (opt-in via PROTOCOL=ferrum)
   proto.h                     Compile-time protocol selector (proto_* aliases)
   led.c/.h                    On-board LED status/heartbeat driver
   gpt_profile.h               GPT2 free-running 1 µs counter
@@ -161,7 +161,7 @@ tools/humanization_analyze.py trace.txt --baseline human.txt
 
 ### Protocols (`src/proto.h`)
 
-`proto.h` aliases a common `proto_*` API to either `hurra_*` or `ferrum_*` implementations, so `kmbox.c` has no `#ifdef` at call sites. Both protocols must define the same notification symbols; for Ferrum, physical-only telemetry hooks are no-op stubs.
+`proto.h` aliases a common `proto_*` API to either `hurra_*` or `ferrum_*` implementations, so `kmbox.c` has no `#ifdef` at call sites. Both protocols must define the same notification symbols. Ferrum's callbacks, locks, scales and catch_xy history run on physical input through `proto_phys_mouse` / `proto_phys_keyboard` (inline no-ops for Hurra), and its Hurra-style physical telemetry hooks are no-op stubs.
 
 ### Injection and actions (`src/actions.c`)
 
@@ -235,7 +235,7 @@ Always-on filter applied only to injected mouse deltas:
 | File | Typical change |
 |------|----------------|
 | `src/hurra.c` | New Hurra frame types/listeners, telemetry emitters, stats |
-| `src/ferrum.c` | New Ferrum ASCII commands or replies |
+| `src/ferrum.c` | Ferrum command behavior and replies (new command syntax goes in the `ferrum-parser` submodule repo) |
 | `src/proto.h` | New `proto_*` aliases shared by both protocols |
 | `src/kmbox.c` | Merge-path behavior, masking, monitoring, synthetic reports, DMA/UART tuning |
 | `src/kb_layout.c/.h` | Keyboard report-descriptor parsing (report-ID / boot layout) |

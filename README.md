@@ -47,6 +47,8 @@ TX: m(2, 0)\r\n                  # alias for km.move
 
 ## Build & flash
 
+Clone with `--recursive` (or run `git submodule update --init`): the Ferrum parser lives in the [`ferrum-parser`](https://github.com/VoltCyclone/ferrum-parser) submodule.
+
 ```sh
 make                 # build firmware.hex (Hurra binary protocol — default)
 make PROTOCOL=ferrum # build with the Ferrum ASCII protocol instead
